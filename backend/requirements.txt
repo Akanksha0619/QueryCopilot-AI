@@ -1,0 +1,16 @@
+# Compatible ranges, NOT yet resolved or tested together. Generate a lock file before relying on builds.
+fastapi>=0.115,<1
+uvicorn[standard]>=0.34,<1
+pydantic>=2.10,<3
+python-multipart>=0.0.20
+sqlalchemy[asyncio]>=2.0.36,<2.1
+alembic>=1.14,<2
+psycopg[binary,pool]>=3.2,<4
+httpx>=0.28,<1
+langgraph>=1.0,<2
+langgraph-checkpoint-postgres>=3.0,<4
+langchain-core>=1.0,<2
+groq>=1.7,<2
+sqlglot>=26,<27
+ruff>=0.9
+av>=11,<19

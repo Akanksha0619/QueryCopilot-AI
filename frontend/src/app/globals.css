@@ -1,0 +1,46 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  --background: 228 24% 7%;
+  --foreground: 220 20% 93%;
+  --card: 225 20% 10%;
+  --muted: 224 17% 14%;
+  --muted-foreground: 220 10% 61%;
+  --border: 222 14% 19%;
+  --primary: 239 82% 69%;
+  --primary-foreground: 240 20% 8%;
+  --success: 151 55% 55%;
+  --danger: 0 72% 66%;
+  --warning: 38 90% 65%;
+  --surface-raised: 225 19% 12%;
+  --surface-soft: 225 18% 9%;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  @apply bg-background text-foreground antialiased;
+  overflow-x: hidden;
+  background-image: radial-gradient(ellipse at 55% -25%, hsl(239 60% 24% / 0.15), transparent 48%);
+}
+button, input, textarea { font: inherit; }
+::selection { background: hsl(var(--primary) / 0.32); }
+:focus-visible { outline: 2px solid hsl(var(--primary)); outline-offset: 2px; }
+
+@keyframes enter-up {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes soft-pulse {
+  0%, 100% { opacity: 0.55; transform: scale(0.94); }
+  50% { opacity: 1; transform: scale(1.06); }
+}
+.animate-enter { animation: enter-up 220ms ease-out both; }
+.animate-soft-pulse { animation: soft-pulse 1.6s ease-in-out infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}

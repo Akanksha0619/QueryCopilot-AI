@@ -1,0 +1,8 @@
+# Production-style build of the frontend. This alone does NOT make the app safe to expose: V1 has no auth.
+services:
+  frontend:
+    build:
+      context: ./frontend
+      target: prod
+      args:
+        NEXT_PUBLIC_API_BASE_URL: http://localhost:${BACKEND_PORT:-8000}/api/v1

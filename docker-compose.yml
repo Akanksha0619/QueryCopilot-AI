@@ -1,0 +1,166 @@
+# Local single-user stack. Ports bind to 127.0.0.1 because V1 has no authentication.
+name: multi-agent-codegen
+
+x-backend: &backend
+  build:
+    context: ./backend
+    target: runtime
+  image: multi-agent-codegen-backend
+  environment: &backend-environment
+    APP_ENV: ${APP_ENV:-development}
+    LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-app_user}:${POSTGRES_PASSWORD:-local_dev_only}@postgres:5432/${POSTGRES_DB:-app_db}
+    METADATA_DATABASE_URL: ${METADATA_DATABASE_URL:-postgresql+psycopg://metadata_reader:${METADATA_PASSWORD:-local_metadata_only}@postgres:5432/${POSTGRES_DB:-app_db}}
+    SQL_TEST_DATABASE_URL: postgresql+psycopg://${SQL_TEST_USER:-codeagent_reader}:${SQL_TEST_PASSWORD:-local_test_reader}@sql-test-db:5432/codeagent_test
+    APPROVED_SCHEMAS: ${APPROVED_SCHEMAS:-demo}
+    APPROVED_TABLES: ${APPROVED_TABLES:-}
+    CORS_ORIGINS: http://localhost:${FRONTEND_PORT:-3000},http://127.0.0.1:${FRONTEND_PORT:-3000}
+    ALLOWED_HOSTS: localhost,127.0.0.1
+    LLM_PROVIDER: ${LLM_PROVIDER:-groq}
+    LLM_BASE_URL: ${LLM_BASE_URL:-https://api.groq.com/openai/v1}
+    LLM_API_KEY: ${LLM_API_KEY:-}
+    SUPER_AGENT_MODEL: ${SUPER_AGENT_MODEL:-}
+    SQL_GENERATION_MODEL: ${SQL_GENERATION_MODEL:-}
+    PYTHON_GENERATION_MODEL: ${PYTHON_GENERATION_MODEL:-}
+    LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-60}
+    LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-1500}
+    LLM_TRANSPORT_RETRIES: ${LLM_TRANSPORT_RETRIES:-1}
+    VOICE_TRANSCRIPTION_MODEL: ${VOICE_TRANSCRIPTION_MODEL:-whisper-large-v3}
+    MAX_AGENT_RETRIES: ${MAX_AGENT_RETRIES:-2}
+    MAX_REQUEST_SIZE_MB: ${MAX_REQUEST_SIZE_MB:-10}
+    MAX_INPUT_CHARS: ${MAX_INPUT_CHARS:-4000}
+    MAX_AUDIO_SECONDS: ${MAX_AUDIO_SECONDS:-120}
+    RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-30}
+    REQUEST_STALE_SECONDS: ${REQUEST_STALE_SECONDS:-600}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-app_db}
+      POSTGRES_USER: ${POSTGRES_USER:-app_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local_dev_only}
+      METADATA_PASSWORD: ${METADATA_PASSWORD:-local_metadata_only}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # TCP check: stays unhealthy while the init scripts run on a socket-only temporary server.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    networks: [database]
+    restart: unless-stopped
+
+  sql-test-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: codeagent_test
+      POSTGRES_USER: codeagent_admin
+      POSTGRES_PASSWORD: ${SQL_TEST_ADMIN_PASSWORD:-local_test_admin}
+      SQL_TEST_USER: ${SQL_TEST_USER:-codeagent_reader}
+      SQL_TEST_PASSWORD: ${SQL_TEST_PASSWORD:-local_test_reader}
+    volumes:
+      - sqltestdata:/var/lib/postgresql/data
+      - ./db/test-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U codeagent_admin -d codeagent_test"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    networks: [sqltest]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 64
+    restart: unless-stopped
+
+  python-runner:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.runner
+    image: multi-agent-codegen-python-runner
+    runtime: runsc
+    environment:
+      PYTHON_RUNNER_TOKEN: ${PYTHON_RUNNER_TOKEN:-local-development-runner-token-32-bytes}
+    networks: [execution]
+    expose: ["8765"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m
+    mem_limit: 384m
+    cpus: 1.0
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; assert u.urlopen('http://127.0.0.1:8765/health', timeout=1).status == 200"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+    restart: unless-stopped
+
+  migrate:
+    <<: *backend
+    command: ["python", "-m", "app.database.migrate"]
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [database]
+    restart: "no"
+
+  backend:
+    <<: *backend
+    environment:
+      <<: *backend-environment
+      PYTHON_RUNNER_URL: http://python-runner:8765
+      PYTHON_RUNNER_TOKEN: ${PYTHON_RUNNER_TOKEN:-local-development-runner-token-32-bytes}
+    depends_on:
+      postgres: { condition: service_healthy }
+      sql-test-db: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+      python-runner: { condition: service_healthy }
+    ports: ["127.0.0.1:${BACKEND_PORT:-8000}:8000"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    networks: [database, sqltest, web, execution]
+    restart: unless-stopped
+    init: true
+
+  frontend:
+    build:
+      context: ./frontend
+      target: dev
+    environment:
+      # Used by the browser, so it must be the host-published address, not a service name.
+      NEXT_PUBLIC_API_BASE_URL: http://localhost:${BACKEND_PORT:-8000}/api/v1
+      NEXT_TELEMETRY_DISABLED: "1"
+    depends_on:
+      backend: { condition: service_healthy }
+    ports: ["127.0.0.1:${FRONTEND_PORT:-3000}:3000"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 10s
+      retries: 15
+      start_period: 20s
+    networks: [web]
+    restart: unless-stopped
+    init: true
+
+volumes:
+  pgdata:
+  sqltestdata:
+
+networks:
+  database:
+    internal: true
+  web:
+  sqltest:
+    internal: true
+  execution:
+    internal: true

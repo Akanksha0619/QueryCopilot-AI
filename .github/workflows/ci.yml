@@ -1,0 +1,62 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: backend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check .
+      - run: pytest
+  frontend:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: frontend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: if [ -f package-lock.json ]; then npm ci; else npm install; fi
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run test
+      - run: npm run build
+  stack:
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install and register gVisor for Docker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y apt-transport-https ca-certificates curl gnupg
+          curl -fsSL https://gvisor.dev/archive.key | sudo gpg --dearmor -o /usr/share/keyrings/gvisor-archive-keyring.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] https://storage.googleapis.com/gvisor/releases release main" | sudo tee /etc/apt/sources.list.d/gvisor.list >/dev/null
+          sudo apt-get update
+          sudo apt-get install -y runsc
+          sudo runsc install
+          sudo systemctl restart docker
+          docker info --format '{{json .Runtimes}}' | grep -q '"runsc"'
+      - run: docker compose up --build --detach --wait
+      - name: Integration tests against the running database
+        run: |
+          docker build --target test -t backend-test backend
+          test_container=$(docker create --name backend-integration-test --network multi-agent-codegen_database \
+            -e TEST_DATABASE_URL=postgresql+psycopg://app_user:local_dev_only@postgres:5432/app_db \
+            -e TEST_METADATA_DATABASE_URL=postgresql+psycopg://metadata_reader:local_metadata_only@postgres:5432/app_db \
+            backend-test)
+          trap 'docker rm -f "$test_container" >/dev/null 2>&1 || true' EXIT
+          docker network connect multi-agent-codegen_execution "$test_container"
+          docker start --attach "$test_container"
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Browser journeys
+        working-directory: frontend
+        run: |
+          npm install
+          npx playwright install --with-deps chromium
+          npm run e2e
+      - if: failure()
+        run: docker compose logs --no-color
